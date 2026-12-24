@@ -1,15 +1,27 @@
+name: Build Android Plugin
 on:
-  push:
-    paths:
-      - 'plugins/**'
-      - 'docs/**'
-  repository_dispatch:
   workflow_dispatch:
 
 jobs:
-  publish-release:
+  build-android:
     runs-on: ubuntu-latest
     steps:
-      - uses: solar2d/directory-plugin-action@main
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          pat: ${{ secrets.ISSUE_PAT }}
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Build Android Plugin
+        run: |
+          cd src/android
+          chmod +x gradlew
+          ./gradlew exportPluginToDirectory
+
+      - name: Upload Android Plugin Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-plugin
+          path: src/android/plugin/build/outputs/plugin/**
