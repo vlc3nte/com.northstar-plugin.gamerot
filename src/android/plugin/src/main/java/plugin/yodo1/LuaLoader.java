@@ -17,6 +17,7 @@ import com.naef.jnlua.NamedJavaFunction;
 public class LuaLoader implements JavaFunction, SensorEventListener {
 
     private static final String TAG = "NORTHSTAR";
+    private static final Object LOCK = new Object();
 
     private SensorManager sensorManager;
     private Sensor activeSensor;
@@ -30,20 +31,14 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
     private float qw = 1f;
 
     private long lastTimestampNs = 0L;
-    private float lastDt = 0f;
+    private float accumulatedDt = 0f;
 
     private boolean hasData = false;
     private boolean running = false;
-
-    private long sampleCount = 0;
-
-    // ========================================================
-    // LUA REGISTRATION
-    // ========================================================
+    private long sampleCount = 0L;
 
     @Override
     public int invoke(LuaState L) {
-
         NamedJavaFunction[] functions = new NamedJavaFunction[] {
             new StartWrapper(),
             new StopWrapper(),
@@ -51,21 +46,13 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
         };
 
         String libName = L.toString(1);
-
         L.register(libName, functions);
-
         return 1;
     }
 
-    // ========================================================
-    // SENSOR CALLBACK
-    // ========================================================
-
     @Override
-    public synchronized void onSensorChanged(SensorEvent event) {
-
+    public void onSensorChanged(SensorEvent event) {
         int type = event.sensor.getType();
-
         if (type != Sensor.TYPE_GAME_ROTATION_VECTOR &&
             type != Sensor.TYPE_ROTATION_VECTOR) {
             return;
@@ -74,55 +61,47 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
         float x = event.values[0];
         float y = event.values[1];
         float z = event.values[2];
-
         float w;
 
         if (event.values.length >= 4) {
-
             w = event.values[3];
-
         } else {
-
-            float t = 1f - (x*x + y*y + z*z);
-
-            w = t > 0f
-                ? (float) Math.sqrt(t)
-                : 0f;
+            float t = 1f - (x * x + y * y + z * z);
+            w = t > 0f ? (float) Math.sqrt(t) : 0f;
         }
 
-        if (lastTimestampNs != 0L) {
+        long countNow;
+        float dtNow;
 
-            float dt = (event.timestamp - lastTimestampNs)
-                * 1e-9f;
-
-            if (dt > 0f && dt < 0.25f) {
-                lastDt += dt;
+        synchronized (LOCK) {
+            if (!running) {
+                return;
             }
+
+            if (lastTimestampNs != 0L) {
+                long diffNs = event.timestamp - lastTimestampNs;
+                if (diffNs > 0L && diffNs < 250_000_000L) {
+                    accumulatedDt += diffNs / 1_000_000_000.0f;
+                }
+            }
+            lastTimestampNs = event.timestamp;
+
+            qx = x;
+            qy = y;
+            qz = z;
+            qw = w;
+            hasData = true;
+            sampleCount++;
+            countNow = sampleCount;
+            dtNow = accumulatedDt;
         }
 
-        lastTimestampNs = event.timestamp;
-
-        qx = x;
-        qy = y;
-        qz = z;
-        qw = w;
-
-        hasData = true;
-
-        sampleCount++;
-
-        // Log every 30 samples to avoid flooding Logcat.
-        if (sampleCount % 30 == 0) {
-
+        if (countNow % 60 == 0) {
             Log.d(
                 TAG,
-                "SAMPLES=" + sampleCount +
-                " Q=(" +
-                x + ", " +
-                y + ", " +
-                z + ", " +
-                w + ")" +
-                " DT=" + lastDt +
+                "SAMPLES=" + countNow +
+                " Q=(" + x + ", " + y + ", " + z + ", " + w + ")" +
+                " ACC_DT=" + dtNow +
                 " SENSOR=" + type
             );
         }
@@ -130,144 +109,118 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        Log.d(TAG, "Accuracy changed: " + accuracy);
     }
 
-    // ========================================================
-    // SENSOR START
-    // ========================================================
+    private boolean startSensor(boolean useMagnetometer) {
+        synchronized (LOCK) {
+            if (running) {
+                return true;
+            }
 
-    private synchronized boolean startSensor() {
+            Context context = CoronaEnvironment.getApplicationContext();
+            if (context == null) {
+                Log.e(TAG, "Application context unavailable");
+                return false;
+            }
 
-        if (running) {
+            SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+            if (sm == null) {
+                Log.e(TAG, "SensorManager unavailable");
+                return false;
+            }
+
+            Sensor sensor = null;
+            if (useMagnetometer) {
+                sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+                if (sensor == null) {
+                    Log.w(TAG, "Rotation Vector unavailable, falling back to Game Rotation Vector");
+                    sensor = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+                }
+            } else {
+                sensor = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+                if (sensor == null) {
+                    Log.w(TAG, "Game Rotation Vector unavailable, falling back to Rotation Vector");
+                    sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+                }
+            }
+
+            if (sensor == null) {
+                Log.e(TAG, "No compatible rotation sensor found");
+                return false;
+            }
+
+            HandlerThread thread = new HandlerThread("NORTHSTAR-SensorThread");
+            thread.start();
+            Handler handler = new Handler(thread.getLooper());
+
+            lastTimestampNs = 0L;
+            accumulatedDt = 0f;
+            sampleCount = 0L;
+            hasData = false;
+            qx = 0f;
+            qy = 0f;
+            qz = 0f;
+            qw = 1f;
+
+            boolean registered = sm.registerListener(
+                this,
+                sensor,
+                SensorManager.SENSOR_DELAY_FASTEST,
+                handler
+            );
+
+            if (!registered) {
+                Log.e(TAG, "Sensor registration failed");
+                thread.quitSafely();
+                return false;
+            }
+
+            sensorManager = sm;
+            activeSensor = sensor;
+            sensorThread = thread;
+            sensorHandler = handler;
+            running = true;
+
+            Log.i(
+                TAG,
+                "STARTED: " + sensor.getName() +
+                " TYPE=" + sensor.getType() +
+                " MIN_DELAY_US=" + sensor.getMinDelay()
+            );
+
             return true;
         }
-
-        Context context =
-            CoronaEnvironment.getApplicationContext();
-
-        if (context == null) {
-            Log.e(TAG, "Application context unavailable");
-            return false;
-        }
-
-        sensorManager = (SensorManager)
-            context.getSystemService(Context.SENSOR_SERVICE);
-
-        if (sensorManager == null) {
-            Log.e(TAG, "SensorManager unavailable");
-            return false;
-        }
-
-        activeSensor = sensorManager.getDefaultSensor(
-            Sensor.TYPE_GAME_ROTATION_VECTOR
-        );
-
-        if (activeSensor == null) {
-
-            Log.w(TAG, "Game Rotation Vector unavailable. Trying Rotation Vector.");
-
-            activeSensor = sensorManager.getDefaultSensor(
-                Sensor.TYPE_ROTATION_VECTOR
-            );
-        }
-
-        if (activeSensor == null) {
-
-            Log.e(TAG, "No compatible rotation sensor found");
-
-            sensorManager = null;
-            return false;
-        }
-
-        sensorThread = new HandlerThread(
-            "NORTHSTAR-SensorThread"
-        );
-
-        sensorThread.start();
-
-        sensorHandler = new Handler(
-            sensorThread.getLooper()
-        );
-
-        lastTimestampNs = 0L;
-        lastDt = 0f;
-        sampleCount = 0;
-
-        hasData = false;
-
-        qx = 0f;
-        qy = 0f;
-        qz = 0f;
-        qw = 1f;
-
-        boolean registered = sensorManager.registerListener(
-            this,
-            activeSensor,
-            SensorManager.SENSOR_DELAY_GAME,
-            sensorHandler
-        );
-
-        if (!registered) {
-
-            Log.e(TAG, "Sensor registration failed");
-
-            sensorThread.quitSafely();
-
-            sensorThread = null;
-            sensorHandler = null;
-            sensorManager = null;
-            activeSensor = null;
-
-            return false;
-        }
-
-        running = true;
-
-        Log.i(
-            TAG,
-            "STARTED: " + activeSensor.getName() +
-            " TYPE=" + activeSensor.getType() +
-            " MIN_DELAY=" + activeSensor.getMinDelay()
-        );
-
-        return true;
     }
 
-    // ========================================================
-    // SENSOR STOP
-    // ========================================================
+    private void stopSensor() {
+        SensorManager smToUnregister;
+        HandlerThread threadToQuit;
 
-    private synchronized void stopSensor() {
+        synchronized (LOCK) {
+            running = false;
+            smToUnregister = sensorManager;
+            threadToQuit = sensorThread;
 
-        if (sensorManager != null) {
-            sensorManager.unregisterListener(this);
-        }
-
-        running = false;
-
-        if (sensorThread != null) {
-
-            sensorThread.quitSafely();
-
+            sensorManager = null;
+            activeSensor = null;
             sensorThread = null;
             sensorHandler = null;
+            lastTimestampNs = 0L;
+            accumulatedDt = 0f;
         }
 
-        sensorManager = null;
-        activeSensor = null;
-
-        lastTimestampNs = 0L;
-        lastDt = 0f;
+        if (smToUnregister != null) {
+            smToUnregister.unregisterListener(this);
+        }
+        if (threadToQuit != null) {
+            threadToQuit.quitSafely();
+        }
 
         Log.i(TAG, "STOPPED");
     }
 
-    // ========================================================
-    // LUA START
-    // ========================================================
-
     private class StartWrapper implements NamedJavaFunction {
-
         @Override
         public String getName() {
             return "start";
@@ -275,21 +228,17 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
 
         @Override
         public int invoke(LuaState L) {
-
-            boolean result = startSensor();
-
+            boolean useMag = false;
+            if (L.getTop() >= 1 && L.isBoolean(1)) {
+                useMag = L.toBoolean(1);
+            }
+            boolean result = startSensor(useMag);
             L.pushBoolean(result);
-
             return 1;
         }
     }
 
-    // ========================================================
-    // LUA STOP
-    // ========================================================
-
     private class StopWrapper implements NamedJavaFunction {
-
         @Override
         public String getName() {
             return "stop";
@@ -297,19 +246,12 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
 
         @Override
         public int invoke(LuaState L) {
-
             stopSensor();
-
             return 0;
         }
     }
 
-    // ========================================================
-    // LUA QUATERNION
-    // ========================================================
-
     private class GetQuatWrapper implements NamedJavaFunction {
-
         @Override
         public String getName() {
             return "getQuat";
@@ -317,24 +259,26 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
 
         @Override
         public int invoke(LuaState L) {
+            boolean ok;
+            float x, y, z, w, dt;
 
-            synchronized (LuaLoader.this) {
-
-                float dt = lastDt;
-
-                lastDt = 0f;
-
-                L.pushBoolean(hasData);
-
-                L.pushNumber(qx);
-                L.pushNumber(qy);
-                L.pushNumber(qz);
-                L.pushNumber(qw);
-
-                L.pushNumber(dt);
-
-                return 6;
+            synchronized (LOCK) {
+                ok = hasData;
+                x = qx;
+                y = qy;
+                z = qz;
+                w = qw;
+                dt = accumulatedDt;
+                accumulatedDt = 0f;
             }
+
+            L.pushBoolean(ok);
+            L.pushNumber(x);
+            L.pushNumber(y);
+            L.pushNumber(z);
+            L.pushNumber(w);
+            L.pushNumber(dt);
+            return 6;
         }
     }
 }
