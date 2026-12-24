@@ -6,7 +6,6 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 
-import com.ansca.corona.CoronaActivity;
 import com.ansca.corona.CoronaEnvironment;
 import com.naef.jnlua.JavaFunction;
 import com.naef.jnlua.LuaState;
@@ -69,15 +68,19 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
     private class StartWrapper implements NamedJavaFunction {
         @Override public String getName() { return "start"; }
         @Override public int invoke(LuaState L) {
-            CoronaActivity activity = CoronaEnvironment.getCoronaActivity();
-            if (activity != null && sensorManager == null) {
-                sensorManager = (SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
+            Context ctx = CoronaEnvironment.getApplicationContext();
+            if (ctx != null && sensorManager == null) {
+                sensorManager = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
                 gameRotSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
                 if (gameRotSensor != null) {
                     lastTimestampNs = 0L;
                     lastDt = 0f;
-                    sensorManager.registerListener(LuaLoader.this, gameRotSensor, SensorManager.SENSOR_DELAY_FASTEST);
-                    L.pushBoolean(true);
+                    boolean ok = sensorManager.registerListener(
+                        LuaLoader.this,
+                        gameRotSensor,
+                        SensorManager.SENSOR_DELAY_GAME
+                    );
+                    L.pushBoolean(ok);
                     return 1;
                 }
             }
