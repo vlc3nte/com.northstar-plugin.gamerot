@@ -18,10 +18,10 @@ jobs:
         run: |
           cd src/android
           chmod +x gradlew
-          ./gradlew exportPluginToDirectory
+          ./gradlew :plugin:exportPluginToDirectory
 
       - name: Upload Android Plugin Artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-plugin
-          path: src/android/plugin/build/outputs/plugin/**
+          path: src/android/plugin/build/outputs/**
