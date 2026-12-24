@@ -14,14 +14,47 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Download Corona.aar
+        run: |
+          DEST="$HOME/Library/Application Support/Corona/Native/Corona/android/lib/gradle"
+          mkdir -p "$DEST"
+          curl -fL "https://github.com" -o corona.zip
+          unzip -j corona.zip "*.aar" -d "$DEST/"
+          cd "$DEST" && cp *.aar Corona.aar || true
+
       - name: Build Android Plugin
         run: |
           cd src/android
           chmod +x gradlew
           ./gradlew :plugin:assembleRelease
 
-      - name: Upload Android Plugin Artifact
+      - name: Package data.tgz for Solar2D
+        run: |
+          mkdir -p dist
+          unzip -p src/android/plugin/build/outputs/aar/plugin-release.aar classes.jar > dist/classes.jar
+          cat << 'EOF' > dist/metadata.lua
+          local metadata =
+          {
+              plugin =
+              {
+                  format = 'jar',
+                  manifest =
+                  {
+                      permissions = {},
+                      usesPermissions = {
+                          "android.permission.HIGH_SAMPLING_RATE_SENSORS",
+                      },
+                      usesFeatures = {},
+                      applicationChildElements = {},
+                  },
+              },
+          }
+          return metadata
+          EOF
+          tar -czf data.tgz -C dist classes.jar metadata.lua
+
+      - name: Upload data.tgz
         uses: actions/upload-artifact@v4
         with:
-          name: android-plugin
-          path: src/android/plugin/build/outputs/**
+          name: northstar-gamerot-plugin
+          path: data.tgz
