@@ -14,13 +14,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Download Corona.aar
+      - name: Place Corona.aar
         run: |
           DEST="$HOME/Library/Application Support/Corona/Native/Corona/android/lib/gradle"
           mkdir -p "$DEST"
-          curl -fL "https://github.com" -o corona.zip
-          unzip -j corona.zip "*.aar" -d "$DEST/"
-          cd "$DEST" && cp *.aar Corona.aar || true
+          cp src/android/plugin/Corona.aar "$DEST/Corona.aar"
 
       - name: Build Android Plugin
         run: |
