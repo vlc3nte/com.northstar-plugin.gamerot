@@ -5,6 +5,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.ansca.corona.CoronaEnvironment;
 import com.naef.jnlua.JavaFunction;
@@ -78,7 +80,8 @@ public class LuaLoader implements JavaFunction, SensorEventListener {
                     boolean ok = sensorManager.registerListener(
                         LuaLoader.this,
                         gameRotSensor,
-                        SensorManager.SENSOR_DELAY_GAME
+                        SensorManager.SENSOR_DELAY_GAME,
+                        new Handler(Looper.getMainLooper())
                     );
                     L.pushBoolean(ok);
                     return 1;
